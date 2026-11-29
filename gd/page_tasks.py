@@ -213,6 +213,7 @@ class TasksPage(BasePage):
             self.store.tasks[idx] = rules.restore(item, now)
         else:
             self.store.tasks[idx] = rules.set_someday(item, now)
+            self._open["someday"] = True     # 展开「不急」，让这一步看得见
         self.app.save()
         self.refresh()
 
@@ -238,14 +239,31 @@ class TasksPage(BasePage):
         self.wait_window(dlg)
         if not dlg.result:
             return
+        self._apply_edit(item, dlg.result)
+
+    def _apply_edit(self, item: Dict[str, Any], data: Dict[str, Any]) -> None:
+        """把对话框的返回值写到条目上。
+
+        只认明确列出来的几个字段：以前是 `merged.update(dlg.result)`，对话框
+        返回的是布尔 `someday`，整包 update 只给条目加了个没人读的键，
+        `status` 一点没动——勾了「不急」等于白勾，反过来也取消不掉。
+        """
         idx = self._find(item)
         if idx is None:
             return
         merged = dict(item)
-        merged.update(dlg.result)
+        for key in ("title", "due", "due_hint", "notes"):
+            merged[key] = data.get(key)
+        status = data.get("status") or item.get("status") or rules.STATUS_PENDING
+        merged["status"] = status
+        if status != rules.STATUS_DONE:
+            merged["completed_at"] = None    # 从已完成改成别的状态，完成时间得清掉
+        merged.pop("someday", None)          # 顺带清掉旧版本写进来的野键
         merged["updated_at"] = rules.to_iso(datetime.now())
         self.store.tasks[idx] = merged
         self.app.save()
+        if status == rules.STATUS_SOMEDAY:
+            self._open["someday"] = True     # 展开「不急」，否则条目像凭空消失了
         self.refresh()
 
     def _insert(self, data: Dict[str, Any]) -> None:
@@ -256,7 +274,7 @@ class TasksPage(BasePage):
             "due": data.get("due"),
             "due_hint": data.get("due_hint"),
             "notes": data.get("notes") or "",
-            "status": rules.STATUS_SOMEDAY if data.get("someday") else rules.STATUS_PENDING,
+            "status": data.get("status") or rules.STATUS_PENDING,
             "created_at": rules.to_iso(now),
             "updated_at": rules.to_iso(now),
             "completed_at": None,
@@ -434,7 +452,8 @@ class ItemDialog(tk.Toplevel):
             "due": rules.to_iso(due),
             "due_hint": self.v_hint.get().strip() or None,
             "notes": self.v_notes.get().strip(),
-            "someday": bool(self.v_someday.get()),
+            "status": rules.apply_someday(self._item.get("status"),
+                                          bool(self.v_someday.get())),
         }
         self.destroy()
 

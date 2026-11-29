@@ -505,6 +505,5 @@ def to_task(item: Dict[str, Any], data: Dict[str, Any],
         "due": when.strftime("%Y-%m-%d %H:%M"),
         "due_hint": "第 {}–{} 节".format(item.get("start"), item.get("end")),
         "notes": " · ".join(bits),
-        "someday": False,
         "source": "课表",
     }

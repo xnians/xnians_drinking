@@ -220,8 +220,11 @@ class Store:
 
     def __init__(self, path: Optional[Path] = None) -> None:
         self.path = Path(path or DATA_FILE)
+        self._repaired = False            # 读盘时修过数据 → 立刻写回去
         self.data: Dict[str, Any] = self._load()
         self.dirty = False
+        if self._repaired:
+            self.save()
 
     # ---------- 读 ----------
     def _load(self) -> Dict[str, Any]:
@@ -233,6 +236,7 @@ class Store:
                 # 免得"文件里 version 2、程序里跑 3"这种对不上号的困惑
                 data["version"] = DEFAULT["version"]
                 self._prune(data)
+                self._fix_tasks(data)
                 return data
             # 文件坏了：留个备份，不静默丢掉
             try:
@@ -258,6 +262,24 @@ class Store:
         keys = sorted(k for k in log if isinstance(log[k], list))
         for key in keys[:-LOG_KEEP_DAYS]:
             log.pop(key, None)
+
+    def _fix_tasks(self, data: Dict[str, Any]) -> None:
+        """修老版本编辑对话框留下的 `someday` 野键。
+
+        那时候勾「不急」只是给条目加了个布尔键，`status` 没改，所以界面上没反应。
+        这里把它兑现成真正的状态再删掉，用户之前点过的那些不至于白点。
+        """
+        items = data.get("tasks", {}).get("items")
+        if not isinstance(items, list):
+            return
+        for item in items:
+            if not isinstance(item, dict) or "someday" not in item:
+                continue
+            want = bool(item.pop("someday"))
+            self._repaired = True
+            # 只在仍是 pending 时兑现：取消勾选过的（False）或已完成的不动
+            if want and (item.get("status") or "pending") == "pending":
+                item["status"] = "someday"
 
     # ---------- 写 ----------
     def save(self) -> bool:

@@ -364,6 +364,21 @@ def restore(item: Dict[str, Any], now: datetime) -> Dict[str, Any]:
     return it
 
 
+def apply_someday(current: Any, checked: bool) -> str:
+    """把「不急」复选框的结果换算成存储状态。
+
+    - 勾上：无条件变 someday。用户明确点了，比 pending / done 都优先。
+    - 取消：只有原本是 someday 才回到 pending；其余原样返回——
+      否则编辑一条「已完成」的日程、没动复选框，保存后会把它变回未完成。
+    """
+    status = str(current or "").strip()
+    if checked:
+        return STATUS_SOMEDAY
+    if status == STATUS_SOMEDAY:
+        return STATUS_PENDING
+    return status or STATUS_PENDING
+
+
 # --------------------------------------------------------------------------
 # 汇总：给顶部横幅和设置页用
 # --------------------------------------------------------------------------

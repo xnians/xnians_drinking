@@ -14,13 +14,20 @@ from .widgets import Pill, ScrollFrame, image
 
 
 class Card(tk.Frame):
-    """白底 + 1px 描边的卡片。tkinter 没有圆角容器，靠描边和留白做出层次。"""
+    """白底 + 1px 描边的卡片。tkinter 没有圆角容器，靠描边和留白做出层次。
+
+    highlightcolor 必须显式设成和 highlightbackground 一样的颜色：Tk 的规矩是
+    "焦点落在容器内部的控件上时，容器的描边改用 highlightcolor 画"。默认值是
+    SystemWindowFrame（#646464 的深灰），于是点一下卡片里的输入框，整张卡片
+    就被框上一圈洗不掉的深色边——看着像黑色，也像选不掉的选中框。
+    """
 
     def __init__(self, master: tk.Misc, pad: int = 16, bg: Optional[str] = None,
                  outer: Optional[str] = None) -> None:
         super().__init__(master, bg=bg or t.p["card"],
-                         highlightbackground=t.p["line"], highlightthickness=1, bd=0,
-                         **({"width": 0} if False else {}))
+                         highlightbackground=t.p["line"],
+                         highlightcolor=t.p["line"],
+                         highlightthickness=1, bd=0, takefocus=0)
         if outer is not None:
             self.configure(bg=outer)
         self.body = tk.Frame(self, bg=bg or t.p["card"])

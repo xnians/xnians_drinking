@@ -69,17 +69,24 @@ class WaterPage(BasePage):
 
         info = tk.Frame(top, bg=t.p["card"])
         info.pack(side="left", fill="both", expand=True, padx=(22, 0), pady=(4, 0))
-        tk.Label(info, text="今天喝了 {} 杯".format(done), bg=t.p["card"], fg=t.p["text"],
-                 font=t.f(16, "bold"), anchor="w").pack(anchor="w")
-        tk.Label(info, text="约 {} ml · 糖 {:.0f} g".format(water.ml(w, key),
-                                                            water.sugar(w, key)),
-                 bg=t.p["card"], fg=t.p["muted"], font=t.f(9.5), anchor="w").pack(anchor="w",
-                                                                                  pady=(3, 0))
+        # 这几行字都留引用：刷新时只改文字，不再整页重建
+        self.lb_cups = tk.Label(info, text="今天喝了 {} 杯".format(done), bg=t.p["card"],
+                                fg=t.p["text"], font=t.f(16, "bold"), anchor="w")
+        self.lb_cups.pack(anchor="w")
+        self.lb_ml = tk.Label(
+            info, text="约 {} ml · 糖 {:.0f} g".format(water.ml(w, key), water.sugar(w, key)),
+            bg=t.p["card"], fg=t.p["muted"], font=t.f(9.5), anchor="w")
+        self.lb_ml.pack(anchor="w", pady=(3, 0))
 
+        # 打卡反馈单独放一个盒子：有话说才 pack 那行字，位置不会跑到按钮下面
+        self._flash_box = tk.Frame(info, bg=t.p["card"])
+        self._flash_box.pack(anchor="w")
+        self.lb_flash = tk.Label(self._flash_box, text="", bg=t.p["card"], fg=t.p["mint"],
+                                 font=t.f(9.5), anchor="w", justify="left",
+                                 wraplength=t.grow(430))
         if self.app.flash:
-            tk.Label(info, text=self.app.flash, bg=t.p["card"], fg=t.p["mint"],
-                     font=t.f(9.5), anchor="w", justify="left", wraplength=t.grow(430)
-                     ).pack(anchor="w", pady=(7, 0))
+            self.lb_flash.configure(text=self.app.flash)
+            self.lb_flash.pack(anchor="w", pady=(7, 0))
 
         btns = tk.Frame(info, bg=t.p["card"])
         btns.pack(anchor="w", pady=(12, 0))
@@ -100,32 +107,61 @@ class WaterPage(BasePage):
                  font=t.f(8.5)).pack(side="left", padx=(5, 0))
 
         # 今日时间线
-        entries = water.entries(w, key)
         line = tk.Frame(body, bg=t.p["card"])
         line.pack(fill="x", pady=(16, 0))
         tk.Label(line, text="今天的记录", bg=t.p["card"], fg=t.p["muted"], font=t.f(8.5),
                  anchor="w").pack(anchor="w")
-        if not entries:
-            tk.Label(line, text="还没有记录，点「一杯水」开始", bg=t.p["card"],
-                     fg=t.p["faint"], font=t.f(9), anchor="w").pack(anchor="w", pady=(4, 0))
-        else:
-            flow = tk.Frame(line, bg=t.p["card"])
-            flow.pack(fill="x", pady=(5, 0))
-            row = flow
-            for i, item in enumerate(entries):
-                if i and i % 8 == 0:
-                    row = tk.Frame(flow, bg=t.p["card"])
-                    row.pack(fill="x", pady=(5, 0))
-                sugar = float(item.get("sugar") or 0)
-                label = str(item.get("t") or "")
-                if sugar > 0:
-                    label += " · {:.0f}g".format(sugar)
-                chip(row, label, "warn" if sugar > 0 else "primary",
-                     bg=t.p["card"]).pack(side="left", padx=(0, 5))
+        self._log_box = tk.Frame(line, bg=t.p["card"])
+        self._log_box.pack(fill="x", pady=(4, 0))
+        self._sync_log()
 
     @staticmethod
     def _sub_text(goal: int) -> str:
         return "目标 {} 杯 · 每杯约 {} ml".format(goal, water.ML_PER_CUP)
+
+    # ------------------------------------------------------------------
+    # 原地刷新：refresh() 只改文字和图形，不销毁控件
+    # ------------------------------------------------------------------
+    def _sync_punch(self) -> None:
+        w = self.store.water
+        key = water.today_key()
+        try:
+            self.lb_cups.configure(text="今天喝了 {} 杯".format(water.cups(w, key)))
+            self.lb_ml.configure(text="约 {} ml · 糖 {:.0f} g".format(
+                water.ml(w, key), water.sugar(w, key)))
+            flash = self.app.flash or ""
+            if flash:
+                self.lb_flash.configure(text=flash)
+                if not self.lb_flash.winfo_ismapped():
+                    self.lb_flash.pack(anchor="w", pady=(7, 0))
+            elif self.lb_flash.winfo_ismapped():
+                self.lb_flash.pack_forget()
+            self.sp_goal.set(max(1, int(w.get("goal", 8))))
+        except (tk.TclError, KeyError):
+            pass
+
+    def _sync_log(self) -> None:
+        """「今天的记录」这一排 chip 是会被增删的，重建它；页面上别的都不动。"""
+        box = self._log_box
+        for child in box.winfo_children():
+            child.destroy()
+        entries = water.entries(self.store.water, water.today_key())
+        if not entries:
+            tk.Label(box, text="还没有记录，点「一杯水」开始", bg=t.p["card"],
+                     fg=t.p["faint"], font=t.f(9), anchor="w").pack(anchor="w", pady=(1, 0))
+            return
+        row = tk.Frame(box, bg=t.p["card"])
+        row.pack(fill="x")
+        for i, item in enumerate(entries):
+            if i and i % 8 == 0:
+                row = tk.Frame(box, bg=t.p["card"])
+                row.pack(fill="x", pady=(5, 0))
+            sugar = float(item.get("sugar") or 0)
+            label = str(item.get("t") or "")
+            if sugar > 0:
+                label += " · {:.0f}g".format(sugar)
+            chip(row, label, "warn" if sugar > 0 else "primary",
+                 bg=t.p["card"]).pack(side="left", padx=(0, 5))
 
     def _apply_goal(self, value: int) -> None:
         """改目标：只动跟目标有关的几处，整页不重建。"""
@@ -140,6 +176,7 @@ class WaterPage(BasePage):
         goal = max(1, int(w.get("goal", 8)))
         try:
             self.lb_sub.configure(text=self._sub_text(goal))
+            self.sp_goal.set(goal)
             self.ring.set(water.cups(w, key), goal)
             data = water.week_trend(w)
             self.chart.set(data, goal)
@@ -173,18 +210,50 @@ class WaterPage(BasePage):
         total = water.sugar(w, key)
         limit = float(w.get("sugar_limit", 25.0))
         verdict = water.sugar_verdict(total, limit)
+        self._sugar_state = (total, limit, verdict["tone"])
 
         top = tk.Frame(body, bg=t.p["card"])
         top.pack(fill="x")
-        card_title(top, "添加糖", "上限 {:.0f} g/天".format(limit)).pack(side="left")
-        chip(top, verdict["tag"], verdict["tone"], bg=t.p["card"]).pack(side="right")
+        # 标题、上限说明、结论文案都留引用，刷新时改字不重建
+        tk.Label(top, text="添加糖", bg=t.p["card"], fg=t.p["text"],
+                 font=t.f(11, "bold"), anchor="w").pack(side="left")
+        self.lb_sugar_note = tk.Label(top, text="上限 {:.0f} g/天".format(limit),
+                                      bg=t.p["card"], fg=t.p["muted"], font=t.f(9),
+                                      anchor="w")
+        self.lb_sugar_note.pack(side="left", padx=(8, 0))
+        self._sugar_chip_box = tk.Frame(top, bg=t.p["card"])
+        self._sugar_chip_box.pack(side="right")
 
-        bar = tk.Canvas(body, height=10, bg=t.p["card"], highlightthickness=0, bd=0)
-        bar.pack(fill="x", pady=(10, 0))
-        bar.bind("<Configure>", lambda e: self._draw_sugar(bar, total, limit, verdict["tone"]))
+        self.bar_sugar = tk.Canvas(body, height=10, bg=t.p["card"], highlightthickness=0, bd=0)
+        self.bar_sugar.pack(fill="x", pady=(10, 0))
+        self.bar_sugar.bind("<Configure>", lambda e: self._redraw_sugar())
 
-        tk.Label(body, text=verdict["text"], bg=t.p["card"], fg=t.p["muted"], font=t.f(9),
-                 anchor="w").pack(fill="x", pady=(9, 0))
+        self.lb_sugar_text = tk.Label(body, text="", bg=t.p["card"], fg=t.p["muted"],
+                                      font=t.f(9), anchor="w")
+        self.lb_sugar_text.pack(fill="x", pady=(9, 0))
+        self._sync_sugar()
+
+    def _sync_sugar(self) -> None:
+        w = self.store.water
+        key = water.today_key()
+        total = water.sugar(w, key)
+        limit = float(w.get("sugar_limit", 25.0))
+        verdict = water.sugar_verdict(total, limit)
+        self._sugar_state = (total, limit, verdict["tone"])
+        try:
+            self.lb_sugar_note.configure(text="上限 {:.0f} g/天".format(limit))
+            self.lb_sugar_text.configure(text=verdict["text"])
+            for child in self._sugar_chip_box.winfo_children():
+                child.destroy()
+            chip(self._sugar_chip_box, verdict["tag"], verdict["tone"],
+                 bg=t.p["card"]).pack(side="right")
+            self._redraw_sugar()
+        except (tk.TclError, KeyError):
+            pass
+
+    def _redraw_sugar(self) -> None:
+        total, limit, tone = getattr(self, "_sugar_state", (0.0, 25.0, "primary"))
+        self._draw_sugar(self.bar_sugar, total, limit, tone)
 
     @staticmethod
     def _draw_sugar(cv: tk.Canvas, total: float, limit: float, tone: str) -> None:
@@ -238,6 +307,7 @@ class WaterPage(BasePage):
         hm = Heatmap(body, cell=13, gap=4, bg=t.p["card"])
         hm.pack(anchor="w", pady=(10, 0))
         hm.set(water.heatmap(self.store.water, 13))
+        self.hm = hm
 
         legend = tk.Frame(body, bg=t.p["card"])
         legend.pack(anchor="w", pady=(8, 0))
@@ -274,15 +344,19 @@ class WaterPage(BasePage):
 
         roles = tk.Frame(body, bg=t.p["card"])
         roles.pack(fill="x", pady=(10, 0))
+        self._role_widgets: Dict[str, list] = {}
         for key, info in quotes.ROLES.items():
             self._role_card(roles, key, info, key == role)
 
         line = tk.Frame(body, bg=t.p["card_alt"])
         line.pack(fill="x", pady=(12, 0))
         avatar = image("role/{}.png".format(role), 38)
+        self._avatar_img = avatar          # 留住引用，否则图会被回收成空白
+        self.lb_avatar = tk.Label(line, bg=t.p["card_alt"])
         if avatar:
-            tk.Label(line, image=avatar, bg=t.p["card_alt"]).pack(side="left", padx=(10, 8),
-                                                                 pady=8)
+            self.lb_avatar.configure(image=avatar)
+        # 位置固定在图这一侧：换人设时只换图，不能重排，否则会跑到文字后面
+        self.lb_avatar.pack(side="left", padx=(10, 8), pady=8)
         textbox = tk.Frame(line, bg=t.p["card_alt"])
         textbox.pack(side="left", fill="x", expand=True, pady=8, padx=(0, 10))
         self.lb_streak = tk.Label(textbox, text=self._streak_text(str(streak)),
@@ -298,22 +372,53 @@ class WaterPage(BasePage):
         self.lb_quote.pack(anchor="w", pady=(2, 0))
 
     def _role_card(self, parent: tk.Misc, key: str, info: dict, active: bool) -> None:
-        box = tk.Frame(parent, bg=t.p["primary_soft"] if active else t.p["card_alt"],
-                       highlightbackground=t.p["primary"] if active else t.p["line"],
-                       highlightthickness=1, cursor="hand2")
+        box = tk.Frame(parent, bg=t.p["card_alt"], highlightthickness=1, cursor="hand2",
+                       highlightbackground=t.p["line"], highlightcolor=t.p["line"])
         box.pack(side="left", padx=(0, 9))
         avatar = image("role/{}.png".format(key), 46)
         if avatar:
-            tk.Label(box, image=avatar, bg=box.cget("bg")).pack(side="left", padx=(9, 7),
-                                                                pady=8)
-        txt = tk.Frame(box, bg=box.cget("bg"))
+            tk.Label(box, image=avatar, bg=t.p["card_alt"]).pack(side="left", padx=(9, 7),
+                                                                 pady=8)
+        txt = tk.Frame(box, bg=t.p["card_alt"])
         txt.pack(side="left", padx=(0, 12), pady=8)
-        tk.Label(txt, text=info["name"], bg=box.cget("bg"), fg=t.p["text"],
+        tk.Label(txt, text=info["name"], bg=t.p["card_alt"], fg=t.p["text"],
                  font=t.f(9.5, "bold"), anchor="w").pack(anchor="w")
-        tk.Label(txt, text=info["tag"], bg=box.cget("bg"), fg=t.p["muted"],
+        tk.Label(txt, text=info["tag"], bg=t.p["card_alt"], fg=t.p["muted"],
                  font=t.f(8), anchor="w").pack(anchor="w")
+        # 换人设时只改这几块的颜色，不重建卡片
+        self._role_widgets[key] = [box, txt, *txt.winfo_children()]
         for widget in (box, txt, *txt.winfo_children()):
             widget.bind("<Button-1>", lambda e, k=key: self.app.set_role(k))
+        self._paint_role(key, active)
+
+    def _paint_role(self, key: str, active: bool) -> None:
+        widgets = self._role_widgets.get(key) or []
+        if not widgets:
+            return
+        bg = t.p["primary_soft"] if active else t.p["card_alt"]
+        edge = t.p["primary"] if active else t.p["line"]
+        try:
+            for widget in widgets:
+                widget.configure(bg=bg)
+            widgets[0].configure(highlightbackground=edge, highlightcolor=edge)
+        except tk.TclError:
+            pass
+
+    def _sync_companion(self) -> None:
+        role = self.store.companion.get("role", "shuijing")
+        goal = max(1, int(self.store.water.get("goal", 8)))
+        streak = str(water.streak(self.store.water, goal))
+        try:
+            self.lb_streak.configure(text=self._streak_text(streak))
+            for key in (self._role_widgets or {}):
+                self._paint_role(key, key == role)
+            avatar = image("role/{}.png".format(role), 38)
+            if avatar:
+                self._avatar_img = avatar
+                self.lb_avatar.configure(image=avatar)
+        except (tk.TclError, KeyError):
+            pass
+        self._show_line()
 
     def _next_line(self) -> None:
         self.store.companion["last_line"] = self.app.say()
@@ -382,4 +487,19 @@ class WaterPage(BasePage):
 
     # ------------------------------------------------------------------
     def refresh(self) -> None:
-        self.rebuild()
+        """原地更新，不再 rebuild()。
+
+        以前这里是 `self.rebuild()`：每弹一次提醒、每记一杯水，整页控件全部销毁重建。
+        代价有两个——正在打字的「每日目标」步进器被销毁，焦点丢给一个已经不存在的
+        控件，人就卡在"输入状态"里退不出来；界面也会原地闪一下。现在只改动数字、
+        图形和那排 chip，输入框一直是同一个对象。
+        """
+        self._sync_punch()
+        self._sync_log()
+        self._sync_sugar()
+        self._sync_goal()
+        try:
+            self.hm.set(water.heatmap(self.store.water, 13))
+        except tk.TclError:
+            pass
+        self._sync_companion()

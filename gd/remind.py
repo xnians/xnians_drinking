@@ -51,6 +51,24 @@ def _at(day: date, t: dtime) -> datetime:
     return datetime.combine(day, t)
 
 
+def _parse(text: Any) -> Optional[datetime]:
+    """ISO 串 → datetime；空值或写坏的当没有。"""
+    try:
+        return datetime.fromisoformat(str(text))
+    except (ValueError, TypeError):
+        return None
+
+
+def _today(text: Any, now: datetime) -> Optional[datetime]:
+    """同上，但只认"今天"的。跨天的记录一律不算数——
+
+    否则昨晚 22:00 那杯水会一直当锚点，早上一开程序 due 就是过去时，立刻弹一次，
+    看着就像"莫名其妙自己弹出来的"。
+    """
+    value = _parse(text)
+    return value if value is not None and value.date() == now.date() else None
+
+
 class Engine:
     def __init__(self, store) -> None:
         self.store = store
@@ -88,24 +106,28 @@ class Engine:
         if water.cups(self.store.water, now.date().isoformat()) >= goal:
             return None                        # 今天已经达标，不再催
 
-        interval = max(5, int(cfg.get("water_interval", 45)))
+        interval = max(1, int(cfg.get("water_interval", 45) or 45))
         _, quiet_to = self.quiet_bounds()
 
-        candidates: List[datetime] = []
-        last = water.last_drink_at(self.store.water, now.date().isoformat())
-        if last:
-            candidates.append(last)
-        for key in ("last_water_at", "snooze_until"):
-            try:
-                if cfg.get(key):
-                    candidates.append(datetime.fromisoformat(cfg[key]))
-            except (ValueError, TypeError):
-                pass
-        if not candidates:
-            # 今天一杯都没记：从静默结束（默认 7 点）开始算，而不是从零点
-            base = _at(now.date(), quiet_to)
-            candidates.append(base if base <= now else now)
-        due = max(candidates) + timedelta(minutes=interval)
+        # 「稍后再说」就是一个"到点再弹"的时刻，不该在它上面再加一遍间隔。
+        # 原来把它当锚点、due = snooze + interval，点"稍后 10 分钟"实际要等 55 分钟。
+        snooze = _parse(cfg.get("snooze_until"))
+        if snooze is not None and snooze > now:
+            due = snooze
+        else:
+            anchors: List[datetime] = []
+            last = water.last_drink_at(self.store.water, now.date().isoformat())
+            if last:
+                anchors.append(last)
+            # 只认今天、且不晚于此刻的提醒时间；昨天的记录最多留到昨晚
+            last_at = _today(cfg.get("last_water_at"), now)
+            if last_at is not None and last_at <= now:
+                anchors.append(last_at)
+            if not anchors:
+                # 今天一杯都没记：从静默结束（默认 7 点）开始算，而不是从零点
+                base = _at(now.date(), quiet_to)
+                anchors.append(base if base <= now else now)
+            due = max(anchors) + timedelta(minutes=interval)
         if self.in_quiet(due):
             due = self.quiet_ends_at(due)
         return due
@@ -203,18 +225,38 @@ class Engine:
 
     # ---------------------------------------------------------------- 汇总
     def prime(self, now: Optional[datetime] = None) -> None:
-        """今天一条记录都没有时，把"上次提醒"先设成现在。
+        """今天一条有效记录都没有时，把"上次提醒"先设成现在。
 
         否则刚打开程序就会立刻弹一次（从早上 7 点算起早就过点了），观感像在催命。
         界面第一次绘制前调用，今日页和侧栏显示的"下次提醒"才会一致。
+
+        判断"有没有记录"必须带日期：昨天 22:00 的 last_water_at 不是今天的记录，
+        以前只看"字段非空"，于是每天早上开机第一件事就是被弹一次。
         """
         now = now or datetime.now()
         cfg = self.store.remind
-        if cfg.get("last_water_at") or cfg.get("snooze_until"):
+        if water.last_drink_at(self.store.water, now.date().isoformat()) is not None:
             return
-        if water.last_drink_at(self.store.water, now.date().isoformat()) is None:
-            cfg["last_water_at"] = now.isoformat(timespec="seconds")
-            self.store.touch()
+        if _today(cfg.get("last_water_at"), now) is not None:
+            return
+        snooze = _parse(cfg.get("snooze_until"))
+        if snooze is not None and snooze > now:
+            return
+        cfg["last_water_at"] = now.isoformat(timespec="seconds")
+        self.store.touch()
+
+    def rearm_if_due(self, now: Optional[datetime] = None) -> bool:
+        """改完间隔之类的设置后调一次。
+
+        间隔调小了以后，按"上次喝水 + 新间隔"算出来的 due 可能已经过去，于是下一次
+        tick 立刻弹一个——用户刚动的是设置，不是想被催，所以这种情况从现在重新计时。
+        """
+        now = now or datetime.now()
+        due = self.water_due_at(now)
+        if due is None or due > now:
+            return False
+        self.mark_water(now)
+        return True
 
     def collect(self, now: Optional[datetime] = None) -> List[Event]:
         now = now or datetime.now()

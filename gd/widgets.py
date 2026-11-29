@@ -494,8 +494,11 @@ class Stepper(tk.Frame):
                               highlightcolor=t.p["primary"], validate="key",
                               validatecommand=check, cursor="xterm")
         self.entry.pack(side="left", padx=2, ipady=2)
-        self.entry.bind("<Return>", self._commit)
-        self.entry.bind("<KP_Enter>", self._commit)
+        # 回车＝确认并退出编辑；Esc＝放弃这次修改。原来只绑了 Return 提交、
+        # 焦点留在框里不走，看着就像"一直卡在输入状态"。
+        self.entry.bind("<Return>", self._on_return)
+        self.entry.bind("<KP_Enter>", self._on_return)
+        self.entry.bind("<Escape>", self._on_escape)
         self.entry.bind("<FocusOut>", self._commit)
         self.entry.bind("<Up>", lambda e: self._key_bump(e, self._step))
         self.entry.bind("<Down>", lambda e: self._key_bump(e, -self._step))
@@ -525,8 +528,38 @@ class Stepper(tk.Frame):
         self._bump(delta)
         return "break"
 
+    def _on_return(self, _e=None) -> str:
+        self._commit()
+        self.blur()
+        return "break"
+
+    def _on_escape(self, _e=None) -> str:
+        """放弃这次修改：值退回上一个，顺带退出编辑。"""
+        self.var.set(str(self._value))
+        try:
+            self.entry.selection_clear()
+        except tk.TclError:
+            pass
+        self.blur()
+        return "break"
+
+    def blur(self) -> None:
+        """把焦点还给窗口。之后 FocusOut 会再走一遍 _commit，值没变就是空转。"""
+        try:
+            self.winfo_toplevel().focus_set()
+        except tk.TclError:
+            pass
+
     def _bump(self, delta: int) -> None:
-        value = self._clamp(self._value + delta)
+        target = self._value + delta
+        # 当前值不在步长刻度上时（间隔手打成 1、步长却是 5），先对齐到最近刻度，
+        # 免得点一下 + 变成 6、11、16 这种怪数
+        if self._step > 1 and self._value % self._step:
+            floor = self._value - self._value % self._step
+            target = floor + (self._step if delta > 0 else 0)
+            if target == self._value:
+                target = self._value + delta
+        value = self._clamp(target)
         if value == self._value:
             return                      # 到头了就什么都不做，别白刷一遍回调
         self._value = value
@@ -554,7 +587,12 @@ class Stepper(tk.Frame):
     # ---------- 对外 ----------
     def set(self, value: int) -> None:
         self._value = self._clamp(value)
-        if self.var.get() != str(self._value):
+        # 正在这个框里打字时别把人家打的字覆盖掉（刷新时会调到 set）
+        try:
+            editing = self.focus_get() is self.entry
+        except tk.TclError:
+            editing = False
+        if not editing and self.var.get() != str(self._value):
             self.var.set(str(self._value))
 
     def set_range(self, lo: int, hi: int) -> None:

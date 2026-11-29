@@ -319,6 +319,33 @@ class App(tk.Tk):
         self.bind_all("<Control-Key-n>", lambda e: self._new_task())
         self.bind_all("<F5>", lambda e: self.refresh())
         self.bind_all("<Escape>", lambda e: self._close_toast())
+        # 点空白处要能把焦点从输入框收回来，见 _blur_editing
+        self.bind_all("<Button-1>", self._blur_editing, add="+")
+
+    # 这些类别的控件自己会吃焦点，点它们的时候不该被抢走
+    TEXT_CLASSES = ("Entry", "TEntry", "Text", "Spinbox", "TSpinbox",
+                    "TCombobox", "Combobox")
+
+    def _blur_editing(self, event) -> None:
+        """点到非输入控件上时，把键盘焦点还给窗口。
+
+        tkinter 只在"点到的控件本身能接受焦点"时才转移焦点；点到 Frame / Canvas /
+        Label 上一律不动，于是输入框一旦聚焦就再也退不出去：光标一直闪、卡片描边
+        一直亮，还以为是卡住了。这里补一手，顺便触发 FocusOut 把值提交掉。
+        """
+        widget = getattr(event, "widget", None)
+        if widget is None:
+            return
+        try:
+            if widget.winfo_toplevel() is not self:
+                return                      # 提醒弹窗、日期弹层里的点击不归这里管
+            if widget.winfo_class() in self.TEXT_CLASSES:
+                return                      # 点到另一个输入框，让它自己接
+            focused = self.focus_get()
+            if focused is not None and focused.winfo_class() in self.TEXT_CLASSES:
+                self.focus_set()
+        except (tk.TclError, KeyError):
+            pass
 
     def _jump(self, key: str) -> str:
         self.goto(key)

@@ -124,7 +124,7 @@ class SettingsPage(BasePage):
         row.pack(fill="x", pady=(12, 0))
         self.sp_interval = self._stepper(
             row, "喝水间隔", int(cfg.get("water_interval", 45)), "分钟",
-            10, 180, 5, self._set_interval)
+            1, 240, 5, self._set_interval)
         self.sp_snooze = self._stepper(
             row, "稍后再说", int(cfg.get("snooze_min", 10)), "分钟",
             1, 60, 5, self._set_snooze, left_pad=46)
@@ -198,9 +198,18 @@ class SettingsPage(BasePage):
             if not hasattr(self, "_fields"):
                 self._fields = {}
             self._fields[key] = entry
-        entry.bind("<Return>", lambda e: self._commit())
+        entry.bind("<Return>", lambda e: self._commit_entry())
         entry.bind("<FocusOut>", lambda e: self._commit())
         return entry
+
+    def _commit_entry(self) -> str:
+        """回车＝确认并退出编辑，和步进器保持一致。"""
+        self._commit()
+        try:
+            self.winfo_toplevel().focus_set()
+        except tk.TclError:
+            pass
+        return "break"
 
     # ---- 提醒相关回调 ----
     def _set_enabled(self, flag: bool) -> None:
@@ -213,6 +222,8 @@ class SettingsPage(BasePage):
 
     def _set_interval(self, value: int) -> None:
         self.store.remind["water_interval"] = int(value)
+        # 把间隔调小后 due 可能已经是过去时，这里重新计时，避免"改完设置立刻弹一次"
+        self.app.engine.rearm_if_due()
         self._commit("喝水间隔 {} 分钟".format(value))
         self.app._update_status()           # 侧栏「下次提醒」跟着变
 

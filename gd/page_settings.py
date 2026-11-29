@@ -19,7 +19,7 @@ from .page_base import BasePage, Card, card_title, chip, page_title
 from .paths import BASE_DIR, DATA_FILE
 from .store import DEFAULT
 from .theme import t
-from .widgets import Pill, Toggle
+from .widgets import Pill, Stepper, Toggle
 
 
 def _is_hm(text: str) -> bool:
@@ -57,7 +57,15 @@ class SettingsPage(BasePage):
         self._collect()
         self.store.save()
         self.lb_state.configure(text=note)
-        self.after(2200, lambda: self.lb_state.configure(text=""))
+        # 连着点几下时把上一次的"过两秒清空"取消掉，否则先点的那个会提前把提示抹掉
+        job = getattr(self, "_state_job", None)
+        if job:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+        self._state_job = self.after(2200, lambda: self.lb_state.configure(text=""))
+        self._refresh_advice()
 
     def _collect(self) -> None:
         """把所有输入框的值收回 store。任何一项读失败都保留原值，不写坏数据。"""
@@ -114,10 +122,12 @@ class SettingsPage(BasePage):
 
         row = tk.Frame(body, bg=t.p["card"])
         row.pack(fill="x", pady=(12, 0))
-        self._stepper(row, "喝水间隔", str(cfg.get("water_interval", 45)), "分钟",
-                      lambda d: self._set_interval(d))
-        self._stepper(row, "稍后再说", str(cfg.get("snooze_min", 10)), "分钟",
-                      lambda d: self._set_snooze(d), left_pad=46)
+        self.sp_interval = self._stepper(
+            row, "喝水间隔", int(cfg.get("water_interval", 45)), "分钟",
+            10, 180, 5, self._set_interval)
+        self.sp_snooze = self._stepper(
+            row, "稍后再说", int(cfg.get("snooze_min", 10)), "分钟",
+            1, 60, 5, self._set_snooze, left_pad=46)
 
         row2 = tk.Frame(body, bg=t.p["card"])
         row2.pack(fill="x", pady=(14, 0))
@@ -134,24 +144,18 @@ class SettingsPage(BasePage):
 
         row3 = tk.Frame(body, bg=t.p["card"])
         row3.pack(fill="x", pady=(14, 0))
-        tk.Label(row3, text="日程提前", bg=t.p["card"], fg=t.p["muted"], font=t.f(9)
-                 ).pack(side="left")
-        for minutes in (0, 15, 30, 60):
-            active = int(cfg.get("advance_min", 15)) == minutes
-            Pill(row3, "准点" if minutes == 0 else "{} 分钟".format(minutes),
-                 command=lambda m=minutes: self._set_advance(m),
-                 kind="soft" if active else "ghost", size=8.6, padx=10, pady=4,
-                 bg=t.p["card"]).pack(side="left", padx=(6, 0))
-        tk.Label(row3, text="分钟", bg=t.p["card"], fg=t.p["faint"], font=t.f(8.5)
-                 ).pack(side="left", padx=(6, 0))
-        tk.Label(row3, text="· 上课提醒在「课表 · 学期与作息」里单独设",
+        self.sp_advance = self._stepper(
+            row3, "日程提前", int(cfg.get("advance_min", 15)), "分钟",
+            0, 120, 5, self._set_advance)
+        tk.Label(row3, text="0 = 准点 · 上课提醒在「课表 · 学期与作息」里单独设",
                  bg=t.p["card"], fg=t.p["faint"], font=t.f(8.3)
                  ).pack(side="left", padx=(10, 0))
 
         Pill(body, "重置提醒状态", command=self._reset_fired, kind="ghost", size=8.6,
              padx=10, pady=4, bg=t.p["card"]).pack(anchor="w", pady=(12, 0))
 
-    def _switch_row(self, parent: tk.Misc, label: str, value: bool, command, hint: str = "") -> None:
+    def _switch_row(self, parent: tk.Misc, label: str, value: bool, command,
+                    hint: str = "") -> Toggle:
         row = tk.Frame(parent, bg=t.p["card"])
         row.pack(fill="x", pady=(3, 0))
         box = tk.Frame(row, bg=t.p["card"])
@@ -161,22 +165,25 @@ class SettingsPage(BasePage):
         if hint:
             tk.Label(box, text=hint, bg=t.p["card"], fg=t.p["faint"], font=t.f(8.3),
                      anchor="w").pack(anchor="w")
-        Toggle(row, value=value, command=command, bg=t.p["card"]).pack(side="right",
-                                                                     pady=(6, 0))
+        toggle = Toggle(row, value=value, command=command, bg=t.p["card"])
+        toggle.pack(side="right", pady=(6, 0))
+        return toggle
 
-    def _stepper(self, parent: tk.Misc, label: str, value: str, unit: str, command,
-                 left_pad: int = 0) -> None:
+    def _stepper(self, parent: tk.Misc, label: str, value: int, unit: str,
+                 lo: int, hi: int, step: int, on_set, left_pad: int = 0,
+                 width: int = 3) -> Stepper:
+        """标签 + 可打字步进器 + 单位。数字直接改，不用一格格点。"""
         box = tk.Frame(parent, bg=t.p["card"])
         box.pack(side="left", padx=(left_pad, 0))
-        tk.Label(box, text=label, bg=t.p["card"], fg=t.p["muted"], font=t.f(9)).pack(side="left")
-        Pill(box, "−", command=lambda: command(-1), kind="ghost", size=9, padx=8, pady=2,
-             bg=t.p["card"]).pack(side="left", padx=(8, 3))
-        tk.Label(box, text=value, bg=t.p["card"], fg=t.p["text"], font=t.f(10, "bold"),
-                 width=4).pack(side="left")
-        Pill(box, "+", command=lambda: command(1), kind="ghost", size=9, padx=8, pady=2,
-             bg=t.p["card"]).pack(side="left")
-        tk.Label(box, text=unit, bg=t.p["card"], fg=t.p["faint"], font=t.f(8.5)
-                 ).pack(side="left", padx=(5, 0))
+        if label:
+            tk.Label(box, text=label, bg=t.p["card"], fg=t.p["muted"],
+                     font=t.f(9)).pack(side="left", padx=(0, 8))
+        sp = Stepper(box, value, lo, hi, step=step, on_set=on_set, width=width)
+        sp.pack(side="left")
+        if unit:
+            tk.Label(box, text=unit, bg=t.p["card"], fg=t.p["faint"],
+                     font=t.f(8.5)).pack(side="left", padx=(5, 0))
+        return sp
 
     def _entry(self, parent: tk.Misc, value: str, width: int = 8,
                key: str = "") -> tk.Entry:
@@ -204,22 +211,19 @@ class SettingsPage(BasePage):
         self.store.remind["sound"] = flag
         self._commit()
 
-    def _set_interval(self, delta: int) -> None:
-        cfg = self.store.remind
-        cfg["water_interval"] = max(10, min(180, int(cfg.get("water_interval", 45)) + delta * 5))
-        self._commit()
-        self.app._rebuild_all()
+    def _set_interval(self, value: int) -> None:
+        self.store.remind["water_interval"] = int(value)
+        self._commit("喝水间隔 {} 分钟".format(value))
+        self.app._update_status()           # 侧栏「下次提醒」跟着变
 
-    def _set_snooze(self, delta: int) -> None:
-        cfg = self.store.remind
-        cfg["snooze_min"] = max(1, min(60, int(cfg.get("snooze_min", 10)) + delta * 5))
-        self._commit()
-        self.app._rebuild_all()
+    def _set_snooze(self, value: int) -> None:
+        self.store.remind["snooze_min"] = int(value)
+        self._commit("稍后再说 {} 分钟".format(value))
 
     def _set_advance(self, minutes: int) -> None:
-        self.store.remind["advance_min"] = minutes
-        self._commit()
-        self.app._rebuild_all()
+        self.store.remind["advance_min"] = int(minutes)
+        self._commit("日程提前 {} 分钟".format(minutes) if minutes else "日程准点提醒")
+        self.app._update_status()
 
     def _reset_fired(self) -> None:
         self.store.remind["fired"] = {}
@@ -237,8 +241,9 @@ class SettingsPage(BasePage):
 
         row = tk.Frame(body, bg=t.p["card"])
         row.pack(fill="x", pady=(10, 0))
-        self._stepper(row, "目标", str(w.get("goal", 8)), "杯/天",
-                      lambda d: self._set_goal(d))
+        self.sp_goal = self._stepper(
+            row, "目标", int(w.get("goal", 8)), "杯/天",
+            water.GOAL_MIN, water.GOAL_MAX, 1, self._set_goal)
         row2 = tk.Frame(body, bg=t.p["card"])
         row2.pack(fill="x", pady=(12, 0))
         tk.Label(row2, text="每日添加糖上限", bg=t.p["card"], fg=t.p["muted"], font=t.f(9)
@@ -261,10 +266,9 @@ class SettingsPage(BasePage):
         row.pack(fill="x", pady=(10, 0))
         tk.Label(row, text="性别", bg=t.p["card"], fg=t.p["muted"], font=t.f(9)
                  ).pack(side="left")
-        for key, label, _floor in water.SEX:
-            Pill(row, label, command=lambda k=key: self._set_profile("sex", k),
-                 kind="soft" if prof["sex"] == key else "ghost", size=8.4, padx=11, pady=3,
-                 bg=t.p["card"]).pack(side="left", padx=(5, 0))
+        # 每组的按钮都留个引用：改完只换选中态，不用整页重建
+        self._prof_pills: Dict[str, Dict[str, Pill]] = {}
+        self._profile_pills(row, "sex", [(k, lb) for k, lb, _f in water.SEX], prof)
         tk.Label(row, text="体重", bg=t.p["card"], fg=t.p["muted"], font=t.f(9)
                  ).pack(side="left", padx=(18, 0))
         self.v_weight = self._entry(row, "{:g}".format(prof["weight"]), 6, "weight")
@@ -278,10 +282,7 @@ class SettingsPage(BasePage):
             line.pack(fill="x", pady=(9, 0))
             tk.Label(line, text=title, bg=t.p["card"], fg=t.p["muted"], font=t.f(9)
                      ).pack(side="left")
-            for value, label, _delta in table:
-                Pill(line, label, command=lambda k=key, v=value: self._set_profile(k, v),
-                     kind="soft" if prof.get(key) == value else "ghost", size=8.4,
-                     padx=9, pady=3, bg=t.p["card"]).pack(side="left", padx=(5, 0))
+            self._profile_pills(line, key, [(v, lb) for v, lb, _d in table], prof)
 
         advice = water.suggest_goal(prof)
         self.lb_detail = tk.Label(parent, text=water.advice_text(advice), bg=t.p["card"],
@@ -291,8 +292,10 @@ class SettingsPage(BasePage):
 
         acts = tk.Frame(parent, bg=t.p["card"])
         acts.pack(fill="x", pady=(10, 0))
-        Pill(acts, "用估算结果设为目标 {}".format(advice["cups"]), command=self._apply_advice,
-             kind="soft", size=8.8, padx=12, pady=5, bg=t.p["card"]).pack(side="left")
+        self.btn_apply = Pill(acts, "用估算结果设为目标 {} 杯".format(advice["cups"]),
+                              command=self._apply_advice, kind="soft", size=8.8,
+                              padx=12, pady=5, bg=t.p["card"])
+        self.btn_apply.pack(side="left")
         Pill(acts, "让 AI 看看", command=self._ask_ai, kind="ghost", size=8.8, padx=12,
              pady=5, bg=t.p["card"]).pack(side="left", padx=(8, 0))
         self.lb_ai_hint = tk.Label(acts, text="", bg=t.p["card"], fg=t.p["muted"],
@@ -310,6 +313,18 @@ class SettingsPage(BasePage):
                               "不构成医疗建议；肾病、心血管疾病、孕期等情况请遵医嘱。",
                  bg=t.p["card"], fg=t.p["faint"], font=t.f(8.2), anchor="w",
                  justify="left", wraplength=t.grow(720)).pack(fill="x", pady=(10, 0))
+
+    def _profile_pills(self, parent: tk.Misc, key: str, options, prof: Dict[str, Any]) -> None:
+        """一组单选小按钮。选中的那颗留 soft 底色，改选时只换这两颗的样式。"""
+        group: Dict[str, Pill] = {}
+        for value, label in options:
+            active = prof.get(key) == value
+            pill = Pill(parent, label, command=lambda v=value: self._set_profile(key, v),
+                        kind="soft" if active else "ghost", size=8.4, padx=9, pady=3,
+                        bg=t.p["card"])
+            pill.pack(side="left", padx=(5, 0))
+            group[value] = pill
+        self._prof_pills[key] = group
 
     def _render_ai(self) -> None:
         """AI 结论区。结果存在 app 上，重建界面后还能看到上一次的结论。"""
@@ -344,18 +359,18 @@ class SettingsPage(BasePage):
         self.app.ai_advice = {}
         self._render_ai()
 
-    def _set_goal(self, delta: int) -> None:
-        w = self.store.water
-        w["goal"] = max(water.GOAL_MIN, min(water.GOAL_MAX, int(w.get("goal", 8)) + delta))
-        self._commit()
-        self.app._rebuild_all()
+    def _set_goal(self, value: int) -> None:
+        cups = max(water.GOAL_MIN, min(water.GOAL_MAX, int(value)))
+        self.store.water["goal"] = cups
+        self._commit("目标已设为 {} 杯".format(cups))
 
     def _apply_goal(self, cups: int) -> None:
         cups = max(water.GOAL_MIN, min(water.GOAL_MAX, int(cups)))
         self.store.water["goal"] = cups
         self.store.ui.setdefault("profile", {})["applied"] = True
+        if getattr(self, "sp_goal", None) is not None:
+            self.sp_goal.set(cups)          # 上面的步进器当场跟着变
         self._commit("目标已设为 {} 杯".format(cups))
-        self.app._rebuild_all()
 
     def _profile(self) -> Dict[str, Any]:
         prof = self.store.ui.setdefault("profile", {})
@@ -369,18 +384,27 @@ class SettingsPage(BasePage):
 
     def _set_profile(self, key: str, value: str) -> None:
         prof = self._profile()
+        if prof.get(key) == value:
+            return
         prof[key] = value
         self.store.ui["profile"] = prof
         # 换了身体情况，上一次的 AI 结论就过期了
         self.app.ai_advice = {}
         self.store.save()
-        self.app._rebuild_all()
+        for candidate, pill in self._prof_pills.get(key, {}).items():
+            pill.set_kind("soft" if candidate == value else "ghost")
+        self._render_ai()
+        self._refresh_advice()
+        self.lb_state.configure(text="已按身体情况重算")
 
-    def _update_advice(self) -> None:
+    def _refresh_advice(self) -> None:
+        """体重、性别这些一变，下面的估算文字和「设为 N 杯」按钮要跟着变。"""
         if getattr(self, "lb_detail", None) is None:
             return
         advice = water.suggest_goal(self.store.ui.get("profile") or {})
         self.lb_detail.configure(text=water.advice_text(advice))
+        if getattr(self, "btn_apply", None) is not None:
+            self.btn_apply.set_text("用估算结果设为目标 {} 杯".format(advice["cups"]))
 
     def _apply_advice(self) -> None:
         advice = water.suggest_goal(self.store.ui.get("profile") or {})
@@ -427,28 +451,29 @@ class SettingsPage(BasePage):
         body = card.body
         card_title(body, "启动与快捷键", "开机自启、全局热键").pack(fill="x")
 
-        self._switch_row(body, "开机自启动", autostart.is_enabled(), self._set_autostart,
-                         "登录 Windows 后自动打开；只是往「启动」文件夹放一个脚本，"
-                         "不需要管理员权限，也不写注册表")
+        self.tg_autostart = self._switch_row(
+            body, "开机自启动", autostart.is_enabled(), self._set_autostart,
+            "登录 Windows 后自动打开；只是往「启动」文件夹放一个脚本，"
+            "不需要管理员权限，也不写注册表")
         on = bool(self.store.shell.get("hotkey", True))
-        self._switch_row(body, "全局快捷键", on, self._set_hotkey,
-                         "窗口最小化、焦点在别的软件上时也能用")
+        self.tg_hotkey = self._switch_row(body, "全局快捷键", on, self._set_hotkey,
+                                           "窗口最小化、焦点在别的软件上时也能用")
 
-        labels = self.app.hotkey_labels()
-        info = self.app.hotkey_info() if on else "未启用"
         line = tk.Frame(body, bg=t.p["card"])
         line.pack(fill="x", pady=(6, 0))
-        tk.Label(line, text="热键状态：" + info, bg=t.p["card"],
-                 fg=t.p["mint"] if on and info not in ("未启用", "注册失败") else t.p["faint"],
-                 font=t.f(8.4), anchor="w").pack(side="left")
-        tk.Label(body, text=hotkey.describe(labels), bg=t.p["card"], fg=t.p["muted"],
-                 font=t.f(8.6), anchor="w", justify="left",
-                 wraplength=t.grow(720)).pack(fill="x", pady=(4, 0))
-        if on and "占用" in info:
-            tk.Label(body, text="首选键位被别的软件抢了，已经自动换成上面这组；"
-                                "想换回来先关掉占用它的程序再重启本程序。",
-                     bg=t.p["card"], fg=t.p["amber"], font=t.f(8.2), anchor="w",
-                     justify="left", wraplength=t.grow(720)).pack(fill="x", pady=(4, 0))
+        self.lb_hotkey_state = tk.Label(line, text="", bg=t.p["card"], font=t.f(8.4),
+                                        anchor="w")
+        self.lb_hotkey_state.pack(side="left")
+        self.lb_hotkey_desc = tk.Label(body, text="", bg=t.p["card"], fg=t.p["muted"],
+                                       font=t.f(8.6), anchor="w", justify="left",
+                                       wraplength=t.grow(720))
+        self.lb_hotkey_desc.pack(fill="x", pady=(4, 0))
+        # 冲突提示只在真被占用时才写字，不从布局里加删控件——加删会带着下面内容跳一下
+        self.lb_hotkey_warn = tk.Label(body, text="", bg=t.p["card"], fg=t.p["amber"],
+                                       font=t.f(8.2), anchor="w", justify="left",
+                                       wraplength=t.grow(720))
+        self.lb_hotkey_warn.pack(fill="x", pady=(4, 0))
+        self._sync_hotkey_ui()
 
         tk.Frame(body, bg=t.p["line"], height=1).pack(fill="x", pady=(12, 10))
         tk.Label(body, text="窗口内快捷键", bg=t.p["card"], fg=t.p["muted"], font=t.f(8.8),
@@ -474,11 +499,14 @@ class SettingsPage(BasePage):
 
     def _set_autostart(self, flag: bool) -> None:
         ok, msg = autostart.set_enabled(flag)
-        self.store.shell["autostart"] = autostart.is_enabled()
+        real = autostart.is_enabled()
+        self.store.shell["autostart"] = real
         self.store.save()
+        if self.tg_autostart.get() != real:
+            self.tg_autostart.set(real)      # 没写成功就把开关拨回去，别让人以为生效了
         if not ok:
             messagebox.showerror("开机自启动", msg, parent=self)
-        self.app._rebuild_all()
+        self.lb_state.configure(text="开机自启动已{}".format("开启" if real else "关闭"))
 
     def _set_hotkey(self, flag: bool) -> None:
         self.store.shell["hotkey"] = bool(flag)
@@ -491,7 +519,23 @@ class SettingsPage(BasePage):
                                        parent=self)
         else:
             self.app.stop_hotkeys()
-        self.app._rebuild_all()
+        self._sync_hotkey_ui()
+        self.lb_state.configure(text="全局快捷键已{}".format("开启" if flag else "关闭"))
+
+    def _sync_hotkey_ui(self) -> None:
+        """按当前注册情况刷新三行字，不动布局。"""
+        on = bool(self.store.shell.get("hotkey", True))
+        info = self.app.hotkey_info() if on else "未启用"
+        good = on and info not in ("未启用", "注册失败")
+        self.lb_hotkey_state.configure(text="热键状态：" + info,
+                                       fg=t.p["mint"] if good else t.p["faint"])
+        self.lb_hotkey_desc.configure(text=hotkey.describe(self.app.hotkey_labels()))
+        if on and "占用" in info:
+            self.lb_hotkey_warn.configure(
+                text="首选键位被别的软件抢了，已经自动换成上面这组；"
+                     "想换回来先关掉占用它的程序再重启本程序。")
+        else:
+            self.lb_hotkey_warn.configure(text="")
 
 
     # ------------------------------------------------------------------

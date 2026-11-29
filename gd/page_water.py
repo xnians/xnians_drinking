@@ -13,9 +13,9 @@ from datetime import datetime
 from typing import Any, Dict
 
 from . import ai, content, parser, quotes, water
-from .page_base import BasePage, Card, card_title, chip, page_title, stat
+from .page_base import BasePage, Card, card_title, chip
 from .theme import t
-from .widgets import BarChart, Heatmap, Pill, Ring, image, round_rect
+from .widgets import BarChart, Heatmap, Pill, Ring, Stepper, image, round_rect
 
 
 class WaterPage(BasePage):
@@ -30,8 +30,14 @@ class WaterPage(BasePage):
         goal = max(1, int(w.get("goal", 8)))
         head = tk.Frame(wrap, bg=t.p["bg"])
         head.pack(fill="x")
-        page_title(head, "喝水打卡", "目标 {} 杯 · 每杯约 {} ml".format(goal, water.ML_PER_CUP)
-                   ).pack(side="left")
+        # 标题自己搭而不是用 page_title()：改目标时只换副标题这一行字，不重建页面
+        title_box = tk.Frame(head, bg=t.p["bg"])
+        title_box.pack(side="left")
+        tk.Label(title_box, text="喝水打卡", bg=t.p["bg"], fg=t.p["text"],
+                 font=t.f(17, "bold"), anchor="w").pack(anchor="w")
+        self.lb_sub = tk.Label(title_box, text=self._sub_text(goal), bg=t.p["bg"],
+                               fg=t.p["muted"], font=t.f(9.5), anchor="w")
+        self.lb_sub.pack(anchor="w", pady=(3, 0))
         Pill(head, "撤销上一杯", command=self.app.undo_cup, kind="ghost", size=9,
              padx=12, pady=6, bg=t.p["bg"]).pack(side="right")
 
@@ -59,6 +65,7 @@ class WaterPage(BasePage):
         ring = Ring(left, size=t.grow(158), thickness=t.grow(13), bg=t.p["card"])
         ring.pack()
         ring.set(done, goal)
+        self.ring = ring
 
         info = tk.Frame(top, bg=t.p["card"])
         info.pack(side="left", fill="both", expand=True, padx=(22, 0), pady=(4, 0))
@@ -84,13 +91,13 @@ class WaterPage(BasePage):
         goal_row = tk.Frame(info, bg=t.p["card"])
         goal_row.pack(anchor="w", pady=(13, 0))
         tk.Label(goal_row, text="每日目标", bg=t.p["card"], fg=t.p["muted"],
-                 font=t.f(9)).pack(side="left")
-        Pill(goal_row, "−", command=lambda: self._goal(-1), kind="ghost", size=9,
-             padx=9, pady=2, bg=t.p["card"]).pack(side="left", padx=(8, 4))
-        tk.Label(goal_row, text="{} 杯".format(goal), bg=t.p["card"], fg=t.p["text"],
-                 font=t.f(10, "bold"), width=5).pack(side="left")
-        Pill(goal_row, "+", command=lambda: self._goal(1), kind="ghost", size=9,
-             padx=9, pady=2, bg=t.p["card"]).pack(side="left")
+                 font=t.f(9)).pack(side="left", padx=(0, 8))
+        # 数字可以直接打字改；两颗按钮留作微调
+        self.sp_goal = Stepper(goal_row, goal, water.GOAL_MIN, water.GOAL_MAX,
+                               step=1, on_set=self._apply_goal)
+        self.sp_goal.pack(side="left")
+        tk.Label(goal_row, text="杯", bg=t.p["card"], fg=t.p["faint"],
+                 font=t.f(8.5)).pack(side="left", padx=(5, 0))
 
         # 今日时间线
         entries = water.entries(w, key)
@@ -116,12 +123,37 @@ class WaterPage(BasePage):
                 chip(row, label, "warn" if sugar > 0 else "primary",
                      bg=t.p["card"]).pack(side="left", padx=(0, 5))
 
-    def _goal(self, delta: int) -> None:
-        w = self.store.water
-        goal = max(water.GOAL_MIN, min(water.GOAL_MAX, int(w.get("goal", 8)) + delta))
-        w["goal"] = goal
+    @staticmethod
+    def _sub_text(goal: int) -> str:
+        return "目标 {} 杯 · 每杯约 {} ml".format(goal, water.ML_PER_CUP)
+
+    def _apply_goal(self, value: int) -> None:
+        """改目标：只动跟目标有关的几处，整页不重建。"""
+        value = max(water.GOAL_MIN, min(water.GOAL_MAX, int(value)))
+        self.store.water["goal"] = value
         self.app.save()
-        self.app.refresh()
+        self._sync_goal()
+
+    def _sync_goal(self) -> None:
+        w = self.store.water
+        key = water.today_key()
+        goal = max(1, int(w.get("goal", 8)))
+        try:
+            self.lb_sub.configure(text=self._sub_text(goal))
+            self.ring.set(water.cups(w, key), goal)
+            data = water.week_trend(w)
+            self.chart.set(data, goal)
+            self._stat_vals["total"].configure(text=str(sum(d["cups"] for d in data)))
+            self._stat_vals["met"].configure(text=str(sum(1 for d in data if d["met"])))
+            streak = str(water.streak(w, goal))
+            self._stat_vals["streak"].configure(text=streak)
+            self.lb_streak.configure(text=self._streak_text(streak))
+        except (tk.TclError, KeyError):
+            pass                    # 页面正在被销毁时它会抛 TclError，不用管
+
+    def _streak_text(self, streak: str) -> str:
+        role = self.store.companion.get("role", "shuijing")
+        return "{} · 已连续 {} 天".format(content.role_name(role), streak)
 
     def _ask_drink(self) -> None:
         from .page_today import DrinkDialog
@@ -176,15 +208,26 @@ class WaterPage(BasePage):
         chart.pack(fill="x", pady=(6, 0))
         data = water.week_trend(w)
         chart.set(data, goal)
+        self.chart = chart
 
         stats = tk.Frame(body, bg=t.p["card"])
         stats.pack(fill="x", pady=(6, 0))
-        week_total = sum(d["cups"] for d in data)
-        met_days = sum(1 for d in data if d["met"])
-        for value, label, tone in ((str(week_total), "本周杯数", "primary"),
-                                   (str(met_days), "达标天数", "mint"),
-                                   (str(water.streak(w, goal)), "连续达标", "mint")):
-            stat(stats, value, label, tone).pack(side="left", expand=True, fill="x")
+        # 三个数字各留一个引用：改目标时只换文字，不重画这排统计
+        self._stat_vals: Dict[str, tk.Label] = {}
+        for key, label, tone in (("total", "本周杯数", "primary"),
+                                 ("met", "达标天数", "mint"),
+                                 ("streak", "连续达标", "mint")):
+            cell = tk.Frame(stats, bg=t.p["card"])
+            cell.pack(side="left", expand=True, fill="x")
+            lb = tk.Label(cell, text="0", bg=t.p["card"], fg=t.tone(tone),
+                          font=t.f(19, "bold"), anchor="w")
+            lb.pack(anchor="w")
+            tk.Label(cell, text=label, bg=t.p["card"], fg=t.p["muted"], font=t.f(8.5),
+                     anchor="w").pack(anchor="w", pady=(1, 0))
+            self._stat_vals[key] = lb
+        self._stat_vals["total"].configure(text=str(sum(d["cups"] for d in data)))
+        self._stat_vals["met"].configure(text=str(sum(1 for d in data if d["met"])))
+        self._stat_vals["streak"].configure(text=str(water.streak(w, goal)))
 
     # ------------------------------------------------------------------
     def _heat(self, parent: tk.Misc) -> None:
@@ -242,12 +285,17 @@ class WaterPage(BasePage):
                                                                  pady=8)
         textbox = tk.Frame(line, bg=t.p["card_alt"])
         textbox.pack(side="left", fill="x", expand=True, pady=8, padx=(0, 10))
-        tk.Label(textbox, text="{} · 已连续 {} 天".format(content.role_name(role), streak),
-                 bg=t.p["card_alt"], fg=t.p["muted"], font=t.f(8.5), anchor="w").pack(anchor="w")
-        tk.Label(textbox, text=content.clean(self.store.companion.get("last_line") or "")
-                 or content.pick(role, content.scene_for(self.store.tasks)),
+        self.lb_streak = tk.Label(textbox, text=self._streak_text(str(streak)),
+                                  bg=t.p["card_alt"], fg=t.p["muted"], font=t.f(8.5),
+                                  anchor="w")
+        self.lb_streak.pack(anchor="w")
+        self.lb_quote = tk.Label(
+            textbox,
+            text=content.clean(self.store.companion.get("last_line") or "")
+            or content.pick(role, content.scene_for(self.store.tasks)),
             bg=t.p["card_alt"], fg=t.p["text"], font=t.f(9.5), anchor="w", justify="left",
-            wraplength=t.grow(560)).pack(anchor="w", pady=(2, 0))
+            wraplength=t.grow(560))
+        self.lb_quote.pack(anchor="w", pady=(2, 0))
 
     def _role_card(self, parent: tk.Misc, key: str, info: dict, active: bool) -> None:
         box = tk.Frame(parent, bg=t.p["primary_soft"] if active else t.p["card_alt"],
@@ -270,7 +318,18 @@ class WaterPage(BasePage):
     def _next_line(self) -> None:
         self.store.companion["last_line"] = self.app.say()
         self.app.save()
-        self.app.refresh()
+        self._show_line()
+
+    def _show_line(self) -> None:
+        """换一句只换这句话，不整页重建——否则每点一下都像刷新了一次。"""
+        line = content.clean(self.store.companion.get("last_line") or "")
+        if not line:
+            role = self.store.companion.get("role", "shuijing")
+            line = content.pick(role, content.scene_for(self.store.tasks))
+        try:
+            self.lb_quote.configure(text=line)
+        except tk.TclError:
+            pass
 
     # ------------------------------------------------------------------
     def _ai_line(self) -> None:
@@ -314,7 +373,9 @@ class WaterPage(BasePage):
                 return
             self.store.companion["last_line"] = box["line"]
             self.app.save()
-            self.app.refresh()
+            self.btn_ai.set_text("AI 写一句")
+            self.btn_ai.set_enabled(True)
+            self._show_line()
 
         threading.Thread(target=work, daemon=True).start()
         self.after(250, poll)

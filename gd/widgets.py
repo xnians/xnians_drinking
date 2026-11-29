@@ -456,30 +456,113 @@ class Ring(tk.Canvas):
 
 
 class Stepper(tk.Frame):
-    """− 3 + 的步进器。tkinter 自带 Spinbox 在深色主题下边框难看，自己画一个。"""
+    """− [ 45 ] + 的步进器：数字可以直接打字改。
 
-    def __init__(self, master: tk.Misc, value: int, lo: int, hi: int, command,
-                 step: int = 1) -> None:
+    原来的中间是个 Label，从 45 调到 15 得点六下；现在它是输入框，
+    回车或点到别处就生效，写错了（字母、空、超范围）还原成上一个值。
+    两颗按钮退化成微调，仍然按 step 走。
+
+    回调有两种写法：
+        command(delta)   —— 老写法，自己按 delta 算新值再 set()
+        on_set(value)    —— 新写法，直接收到夹好的绝对值
+    """
+
+    def __init__(self, master: tk.Misc, value: int, lo: int, hi: int,
+                 command: Optional[Callable[[int], None]] = None, step: int = 1,
+                 on_set: Optional[Callable[[int], None]] = None,
+                 width: int = 3) -> None:
         super().__init__(master, bg=master.cget("bg"))
-        self._lo, self._hi = lo, hi
+        self._lo, self._hi = int(lo), int(hi)
         self._command = command
-        self._value = value
-        # 分钟数这类"一次调 1 太磨人"的量，交给调用方给步长，回调按 ±step 收到
+        self._on_set = on_set
+        # 分钟数这类"一次调 1 太磨人"的量，交给调用方给步长
         self._step = max(1, int(step))
-        Pill(self, "−", command=lambda: self._command(-self._step), kind="ghost", size=9,
-             padx=7, pady=2, bg=self.cget("bg")).pack(side="left")
-        self.lb = tk.Label(self, text=str(value), bg=self.cget("bg"), fg=t.p["text"],
-                           font=t.f(10, "bold"), width=3)
-        self.lb.pack(side="left")
-        Pill(self, "+", command=lambda: self._command(self._step), kind="ghost", size=9,
-             padx=7, pady=2, bg=self.cget("bg")).pack(side="left")
+        self._value = self._clamp(value)
+        bg = self.cget("bg")
 
-    def set(self, value: int) -> None:
+        Pill(self, "−", command=lambda: self._bump(-self._step), kind="ghost", size=9,
+             padx=7, pady=2, bg=bg).pack(side="left")
+
+        self.var = tk.StringVar(value=str(self._value))
+        # 只放数字：字母、符号直接打不进去，省得提交时再猜用户想写什么
+        check = (self.register(self._validate), "%P")
+        self.entry = tk.Entry(self, textvariable=self.var, width=width,
+                              font=t.f(10, "bold"), justify="center",
+                              bg=t.p["card_alt"], fg=t.p["text"], relief="flat", bd=0,
+                              insertbackground=t.p["text"], highlightthickness=1,
+                              highlightbackground=t.p["line"],
+                              highlightcolor=t.p["primary"], validate="key",
+                              validatecommand=check, cursor="xterm")
+        self.entry.pack(side="left", padx=2, ipady=2)
+        self.entry.bind("<Return>", self._commit)
+        self.entry.bind("<KP_Enter>", self._commit)
+        self.entry.bind("<FocusOut>", self._commit)
+        self.entry.bind("<Up>", lambda e: self._key_bump(e, self._step))
+        self.entry.bind("<Down>", lambda e: self._key_bump(e, -self._step))
+        self.entry.bind("<FocusIn>", self._select_all)
+
+        Pill(self, "+", command=lambda: self._bump(self._step), kind="ghost", size=9,
+             padx=7, pady=2, bg=bg).pack(side="left")
+
+    # ---------- 取值 ----------
+    def _clamp(self, value: Any) -> int:
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            return self._lo
+        return max(self._lo, min(self._hi, value))
+
+    @staticmethod
+    def _validate(text: str) -> bool:
+        return text == "" or (text.isdigit() and len(text) <= 4)
+
+    def _select_all(self, _e=None) -> None:
+        # 点进来就全选：直接打 15 能一次换掉，不用先删掉旧的 45
+        self.after_idle(lambda: (self.entry.select_range(0, "end"),
+                                 self.entry.icursor("end")))
+
+    def _key_bump(self, _e, delta: int) -> str:
+        self._bump(delta)
+        return "break"
+
+    def _bump(self, delta: int) -> None:
+        value = self._clamp(self._value + delta)
+        if value == self._value:
+            return                      # 到头了就什么都不做，别白刷一遍回调
         self._value = value
-        self.lb.configure(text=str(value))
+        self.var.set(str(value))
+        self._emit(delta)
+
+    def _commit(self, _e=None) -> None:
+        text = self.var.get().strip()
+        if text == "":
+            self.var.set(str(self._value))       # 清空了没写，当没改
+            return
+        value = self._clamp(text)
+        self.var.set(str(value))                 # 超范围的当场夹回来，让人看见
+        if value == self._value:
+            return
+        delta, self._value = value - self._value, value
+        self._emit(delta)
+
+    def _emit(self, delta: int) -> None:
+        if self._on_set is not None:
+            self._on_set(self._value)
+        elif self._command is not None:
+            self._command(delta)
+
+    # ---------- 对外 ----------
+    def set(self, value: int) -> None:
+        self._value = self._clamp(value)
+        if self.var.get() != str(self._value):
+            self.var.set(str(self._value))
 
     def set_range(self, lo: int, hi: int) -> None:
-        self._lo, self._hi = lo, hi
+        self._lo, self._hi = int(lo), int(hi)
+        self.set(self._value)
+
+    def get(self) -> int:
+        return self._value
 
 
 # --------------------------------------------------------------------------

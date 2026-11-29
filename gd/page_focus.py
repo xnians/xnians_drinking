@@ -203,35 +203,66 @@ class FocusPage(BasePage):
                  font=t.f(9)).pack(side="left")
         holder = tk.Frame(box, bg=t.p["card"])
         holder.pack(side="left", padx=(6, 4))
-        Stepper(holder, value, lo, hi, lambda d, k=key, lo_=lo, hi_=hi:
-                self._bump(k, d, lo_, hi_)).pack()
+        sp = Stepper(holder, value, lo, hi,
+                     on_set=lambda v, k=key, lo_=lo, hi_=hi: self._bump(k, v, lo_, hi_))
+        sp.pack()
+        if not hasattr(self, "_sp_cfg"):
+            self._sp_cfg = {}
+        self._sp_cfg[key] = sp
         tk.Label(box, text=unit, bg=t.p["card"], fg=t.p["faint"],
                  font=t.f(8.3)).pack(side="left")
 
-    def _bump(self, key: str, delta: int, lo: int, hi: int) -> None:
+    def _bump(self, key: str, value: int, lo: int, hi: int) -> None:
         cfg = self.store.focus
-        cur = int(cfg.get(key) or focus.DEFAULT_MIN.get(key, 1))
-        cfg[key] = max(lo, min(hi, cur + delta))
+        value = max(lo, min(hi, int(value)))
+        if cfg.get(key) == value:
+            return
+        cfg[key] = value
         self.store.save()
         st = self.app.focus
         if not st["running"] and key == st["mode"]:
             total = focus.minutes(self.store, key) * 60
             st["total"] = total
             st["left"] = total
-        self.rebuild()
+        self._sync_config()
+
+    def _week_target(self) -> int:
+        return focus.minutes(self.store, "work") * focus.rounds_before_long(self.store)
+
+    def _week_note(self) -> str:
+        return "虚线是每日目标 {} 分钟（{} 轮）".format(
+            self._week_target(), focus.rounds_before_long(self.store))
+
+    def _sync_config(self) -> None:
+        """改时长只换按钮上的数字、环和目标线，不重建整页——重建会闪一下并丢掉焦点。"""
+        try:
+            for key, pill in self._mode_pills.items():
+                pill.set_text("{} {}′".format(focus.MODE_TEXT.get(key, key),
+                                              focus.minutes(self.store, key)))
+            self.on_tick()
+            self.lb_week_note.configure(text=self._week_note())
+            self._week_chart.set(focus.week_series(self.store), self._week_target())
+        except (tk.TclError, AttributeError):
+            pass
 
     # ------------------------------------------------------------------ 近 7 天
     def _week(self, parent: tk.Misc) -> None:
         card = Card(parent, pad=18)
         card.pack(fill="x", pady=(12, 0))
         body = card.body
-        target = focus.minutes(self.store, "work") * focus.rounds_before_long(self.store)
-        card_title(body, "近 7 天", "虚线是每日目标 {} 分钟（{} 轮）".format(
-            target, focus.rounds_before_long(self.store))).pack(fill="x")
+        target = self._week_target()
+        head = tk.Frame(body, bg=t.p["card"])
+        head.pack(fill="x")
+        tk.Label(head, text="近 7 天", bg=t.p["card"], fg=t.p["text"],
+                 font=t.f(11, "bold"), anchor="w").pack(side="left")
+        self.lb_week_note = tk.Label(head, text=self._week_note(), bg=t.p["card"],
+                                     fg=t.p["muted"], font=t.f(9), anchor="w")
+        self.lb_week_note.pack(side="left", padx=(8, 0))
 
         chart = BarChart(body, height=t.grow(118), bg=t.p["card"])
         chart.pack(fill="x", pady=(10, 0))
         chart.set(focus.week_series(self.store), target)
+        self._week_chart = chart
 
         rows = focus.recent(self.store, 6)
         if not rows:

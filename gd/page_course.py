@@ -233,9 +233,11 @@ class CoursePage(BasePage):
         on = bool(rcfg.get("enabled", True))
         tk.Label(row3, text="上课提醒", bg=t.p["card"], fg=t.p["text"],
                  font=t.f(9, "bold")).pack(side="left")
-        Pill(row3, "已开启" if on else "已关闭", command=self.toggle_course_remind,
-             kind="primary" if on else "ghost", size=8.6, padx=10, pady=3,
-             bg=t.p["card"]).pack(side="left", padx=(8, 12))
+        self.pill_remind = Pill(row3, "已开启" if on else "已关闭",
+                                command=self.toggle_course_remind,
+                                kind="primary" if on else "ghost", size=8.6, padx=10,
+                                pady=3, bg=t.p["card"])
+        self.pill_remind.pack(side="left", padx=(8, 12))
         tk.Label(row3, text="提前", bg=t.p["card"], fg=t.p["muted"],
                  font=t.f(9)).pack(side="left")
         self.sp_advance = Stepper(row3, max(5, int(rcfg.get("advance_min", 30) or 30)),
@@ -248,11 +250,14 @@ class CoursePage(BasePage):
 
     def toggle_course_remind(self) -> None:
         cfg = self.store.course.setdefault("remind", {})
-        cfg["enabled"] = not bool(cfg.get("enabled", True))
+        on = not bool(cfg.get("enabled", True))
+        cfg["enabled"] = on
         self.store.save()
+        # 只换这颗按钮的样式，不重建整页：重建会闪、还会把滚动位置弹回顶部
+        self.pill_remind.set_text("已开启" if on else "已关闭")
+        self.pill_remind.set_kind("primary" if on else "ghost")
         self.app.flash = ("上课提醒已开启，每节课提前 {} 分钟".format(cfg.get("advance_min", 30))
-                          if cfg["enabled"] else "上课提醒已关闭")
-        self.refresh()
+                          if on else "上课提醒已关闭")
 
     def _step_advance(self, delta: int) -> None:
         cfg = self.store.course.setdefault("remind", {})

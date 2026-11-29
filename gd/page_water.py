@@ -1,0 +1,324 @@
+# -*- coding: utf-8 -*-
+"""page_water.py —— 喝水打卡与统计
+
+把原来"喝水提醒"和"打卡陪伴"两页的重叠部分合成一页：
+杯数只有一个来源，人设只影响话术，不再各记一套数。
+"""
+
+from __future__ import annotations
+
+import threading
+import tkinter as tk
+from datetime import datetime
+from typing import Any, Dict
+
+from . import ai, content, parser, quotes, water
+from .page_base import BasePage, Card, card_title, chip, page_title, stat
+from .theme import t
+from .widgets import BarChart, Heatmap, Pill, Ring, image, round_rect
+
+
+class WaterPage(BasePage):
+    title = "喝水"
+    subtitle = "一条记录一杯，白水和饮料都算，糖分单独统计"
+
+    def build(self) -> None:
+        wrap = tk.Frame(self.body, bg=t.p["bg"])
+        wrap.pack(fill="both", expand=True, padx=2, pady=(2, 18))
+
+        w = self.store.water
+        goal = max(1, int(w.get("goal", 8)))
+        head = tk.Frame(wrap, bg=t.p["bg"])
+        head.pack(fill="x")
+        page_title(head, "喝水打卡", "目标 {} 杯 · 每杯约 {} ml".format(goal, water.ML_PER_CUP)
+                   ).pack(side="left")
+        Pill(head, "撤销上一杯", command=self.app.undo_cup, kind="ghost", size=9,
+             padx=12, pady=6, bg=t.p["bg"]).pack(side="right")
+
+        self._punch(wrap)
+        self._sugar(wrap)
+        self._chart(wrap)
+        self._heat(wrap)
+        self._companion(wrap)
+
+    # ------------------------------------------------------------------
+    def _punch(self, parent: tk.Misc) -> None:
+        card = Card(parent, pad=18)
+        card.pack(fill="x", pady=(14, 0))
+        body = card.body
+        w = self.store.water
+        key = water.today_key()
+        done = water.cups(w, key)
+        goal = max(1, int(w.get("goal", 8)))
+
+        top = tk.Frame(body, bg=t.p["card"])
+        top.pack(fill="x")
+
+        left = tk.Frame(top, bg=t.p["card"])
+        left.pack(side="left")
+        ring = Ring(left, size=t.grow(158), thickness=t.grow(13), bg=t.p["card"])
+        ring.pack()
+        ring.set(done, goal)
+
+        info = tk.Frame(top, bg=t.p["card"])
+        info.pack(side="left", fill="both", expand=True, padx=(22, 0), pady=(4, 0))
+        tk.Label(info, text="今天喝了 {} 杯".format(done), bg=t.p["card"], fg=t.p["text"],
+                 font=t.f(16, "bold"), anchor="w").pack(anchor="w")
+        tk.Label(info, text="约 {} ml · 糖 {:.0f} g".format(water.ml(w, key),
+                                                            water.sugar(w, key)),
+                 bg=t.p["card"], fg=t.p["muted"], font=t.f(9.5), anchor="w").pack(anchor="w",
+                                                                                  pady=(3, 0))
+
+        if self.app.flash:
+            tk.Label(info, text=self.app.flash, bg=t.p["card"], fg=t.p["mint"],
+                     font=t.f(9.5), anchor="w", justify="left", wraplength=t.grow(430)
+                     ).pack(anchor="w", pady=(7, 0))
+
+        btns = tk.Frame(info, bg=t.p["card"])
+        btns.pack(anchor="w", pady=(12, 0))
+        Pill(btns, "一杯水", command=lambda: self.app.add_cup("water"), kind="primary",
+             size=10, padx=16, pady=8, icon="cup", bg=t.p["card"]).pack(side="left")
+        Pill(btns, "饮料 / 咖啡", command=self._ask_drink, kind="soft", size=10,
+             padx=14, pady=8, bg=t.p["card"]).pack(side="left", padx=(9, 0))
+
+        goal_row = tk.Frame(info, bg=t.p["card"])
+        goal_row.pack(anchor="w", pady=(13, 0))
+        tk.Label(goal_row, text="每日目标", bg=t.p["card"], fg=t.p["muted"],
+                 font=t.f(9)).pack(side="left")
+        Pill(goal_row, "−", command=lambda: self._goal(-1), kind="ghost", size=9,
+             padx=9, pady=2, bg=t.p["card"]).pack(side="left", padx=(8, 4))
+        tk.Label(goal_row, text="{} 杯".format(goal), bg=t.p["card"], fg=t.p["text"],
+                 font=t.f(10, "bold"), width=5).pack(side="left")
+        Pill(goal_row, "+", command=lambda: self._goal(1), kind="ghost", size=9,
+             padx=9, pady=2, bg=t.p["card"]).pack(side="left")
+
+        # 今日时间线
+        entries = water.entries(w, key)
+        line = tk.Frame(body, bg=t.p["card"])
+        line.pack(fill="x", pady=(16, 0))
+        tk.Label(line, text="今天的记录", bg=t.p["card"], fg=t.p["muted"], font=t.f(8.5),
+                 anchor="w").pack(anchor="w")
+        if not entries:
+            tk.Label(line, text="还没有记录，点「一杯水」开始", bg=t.p["card"],
+                     fg=t.p["faint"], font=t.f(9), anchor="w").pack(anchor="w", pady=(4, 0))
+        else:
+            flow = tk.Frame(line, bg=t.p["card"])
+            flow.pack(fill="x", pady=(5, 0))
+            row = flow
+            for i, item in enumerate(entries):
+                if i and i % 8 == 0:
+                    row = tk.Frame(flow, bg=t.p["card"])
+                    row.pack(fill="x", pady=(5, 0))
+                sugar = float(item.get("sugar") or 0)
+                label = str(item.get("t") or "")
+                if sugar > 0:
+                    label += " · {:.0f}g".format(sugar)
+                chip(row, label, "warn" if sugar > 0 else "primary",
+                     bg=t.p["card"]).pack(side="left", padx=(0, 5))
+
+    def _goal(self, delta: int) -> None:
+        w = self.store.water
+        goal = max(water.GOAL_MIN, min(water.GOAL_MAX, int(w.get("goal", 8)) + delta))
+        w["goal"] = goal
+        self.app.save()
+        self.app.refresh()
+
+    def _ask_drink(self) -> None:
+        from .page_today import DrinkDialog
+        dlg = DrinkDialog(self, t)
+        self.wait_window(dlg)
+        if dlg.result:
+            sugar, name, ml = dlg.result
+            self.app.add_cup("drink", sugar, name, ml)
+
+    # ------------------------------------------------------------------
+    def _sugar(self, parent: tk.Misc) -> None:
+        card = Card(parent, pad=16)
+        card.pack(fill="x", pady=(12, 0))
+        body = card.body
+        w = self.store.water
+        key = water.today_key()
+        total = water.sugar(w, key)
+        limit = float(w.get("sugar_limit", 25.0))
+        verdict = water.sugar_verdict(total, limit)
+
+        top = tk.Frame(body, bg=t.p["card"])
+        top.pack(fill="x")
+        card_title(top, "添加糖", "上限 {:.0f} g/天".format(limit)).pack(side="left")
+        chip(top, verdict["tag"], verdict["tone"], bg=t.p["card"]).pack(side="right")
+
+        bar = tk.Canvas(body, height=10, bg=t.p["card"], highlightthickness=0, bd=0)
+        bar.pack(fill="x", pady=(10, 0))
+        bar.bind("<Configure>", lambda e: self._draw_sugar(bar, total, limit, verdict["tone"]))
+
+        tk.Label(body, text=verdict["text"], bg=t.p["card"], fg=t.p["muted"], font=t.f(9),
+                 anchor="w").pack(fill="x", pady=(9, 0))
+
+    @staticmethod
+    def _draw_sugar(cv: tk.Canvas, total: float, limit: float, tone: str) -> None:
+        cv.delete("all")
+        w = cv.winfo_width() or 300
+        h = 10
+        round_rect(cv, 0, 0, w, h, h / 2, t.p["line"])
+        ratio = min(1.0, total / limit) if limit else 0
+        if ratio > 0:
+            round_rect(cv, 0, 0, max(h, w * ratio), h, h / 2, t.tone(tone))
+
+    # ------------------------------------------------------------------
+    def _chart(self, parent: tk.Misc) -> None:
+        card = Card(parent, pad=16)
+        card.pack(fill="x", pady=(12, 0))
+        body = card.body
+        w = self.store.water
+        goal = max(1, int(w.get("goal", 8)))
+        card_title(body, "最近七天", "柱高 = 杯数，灰线 = 目标").pack(fill="x")
+        chart = BarChart(body, height=t.grow(132), bg=t.p["card"])
+        chart.pack(fill="x", pady=(6, 0))
+        data = water.week_trend(w)
+        chart.set(data, goal)
+
+        stats = tk.Frame(body, bg=t.p["card"])
+        stats.pack(fill="x", pady=(6, 0))
+        week_total = sum(d["cups"] for d in data)
+        met_days = sum(1 for d in data if d["met"])
+        for value, label, tone in ((str(week_total), "本周杯数", "primary"),
+                                   (str(met_days), "达标天数", "mint"),
+                                   (str(water.streak(w, goal)), "连续达标", "mint")):
+            stat(stats, value, label, tone).pack(side="left", expand=True, fill="x")
+
+    # ------------------------------------------------------------------
+    def _heat(self, parent: tk.Misc) -> None:
+        card = Card(parent, pad=16)
+        card.pack(fill="x", pady=(12, 0))
+        body = card.body
+        card_title(body, "近三个月", "每格一天，颜色越深喝得越够").pack(fill="x")
+        hm = Heatmap(body, cell=13, gap=4, bg=t.p["card"])
+        hm.pack(anchor="w", pady=(10, 0))
+        hm.set(water.heatmap(self.store.water, 13))
+
+        legend = tk.Frame(body, bg=t.p["card"])
+        legend.pack(anchor="w", pady=(8, 0))
+        tk.Label(legend, text="少", bg=t.p["card"], fg=t.p["faint"], font=t.f(8)
+                 ).pack(side="left")
+        shades = ([t.p["card_alt"], t.p["primary_soft"], t.p["mint_soft"], t.p["mint"]]
+                  if not t.dark else [t.p["card_alt"], "#20344F", "#1E4B42", t.p["mint"]])
+        for color in shades:
+            cv = tk.Canvas(legend, width=11, height=11, bg=t.p["card"],
+                           highlightthickness=0, bd=0)
+            cv.pack(side="left", padx=2)
+            round_rect(cv, 0, 0, 11, 11, 3, color)
+        tk.Label(legend, text="多", bg=t.p["card"], fg=t.p["faint"], font=t.f(8)
+                 ).pack(side="left", padx=(2, 0))
+
+    # ------------------------------------------------------------------
+    def _companion(self, parent: tk.Misc) -> None:
+        card = Card(parent, pad=16)
+        card.pack(fill="x", pady=(12, 0))
+        body = card.body
+        role = self.store.companion.get("role", "shuijing")
+        goal = max(1, int(self.store.water.get("goal", 8)))
+        streak = water.streak(self.store.water, goal)
+
+        top = tk.Frame(body, bg=t.p["card"])
+        top.pack(fill="x")
+        card_title(top, "打卡陪伴", "三个人设换着来，话术全部来自文案库"
+                   ).pack(side="left")
+        Pill(top, "换一句", command=self._next_line, kind="ghost", size=8.8,
+             padx=10, pady=4, bg=t.p["card"]).pack(side="right")
+        self.btn_ai = Pill(top, "AI 写一句", command=self._ai_line, kind="soft",
+                           size=8.8, padx=10, pady=4, bg=t.p["card"])
+        self.btn_ai.pack(side="right", padx=(0, 6))
+
+        roles = tk.Frame(body, bg=t.p["card"])
+        roles.pack(fill="x", pady=(10, 0))
+        for key, info in quotes.ROLES.items():
+            self._role_card(roles, key, info, key == role)
+
+        line = tk.Frame(body, bg=t.p["card_alt"])
+        line.pack(fill="x", pady=(12, 0))
+        avatar = image("role/{}.png".format(role), 38)
+        if avatar:
+            tk.Label(line, image=avatar, bg=t.p["card_alt"]).pack(side="left", padx=(10, 8),
+                                                                 pady=8)
+        textbox = tk.Frame(line, bg=t.p["card_alt"])
+        textbox.pack(side="left", fill="x", expand=True, pady=8, padx=(0, 10))
+        tk.Label(textbox, text="{} · 已连续 {} 天".format(content.role_name(role), streak),
+                 bg=t.p["card_alt"], fg=t.p["muted"], font=t.f(8.5), anchor="w").pack(anchor="w")
+        tk.Label(textbox, text=content.clean(self.store.companion.get("last_line") or "")
+                 or content.pick(role, content.scene_for(self.store.tasks)),
+            bg=t.p["card_alt"], fg=t.p["text"], font=t.f(9.5), anchor="w", justify="left",
+            wraplength=t.grow(560)).pack(anchor="w", pady=(2, 0))
+
+    def _role_card(self, parent: tk.Misc, key: str, info: dict, active: bool) -> None:
+        box = tk.Frame(parent, bg=t.p["primary_soft"] if active else t.p["card_alt"],
+                       highlightbackground=t.p["primary"] if active else t.p["line"],
+                       highlightthickness=1, cursor="hand2")
+        box.pack(side="left", padx=(0, 9))
+        avatar = image("role/{}.png".format(key), 46)
+        if avatar:
+            tk.Label(box, image=avatar, bg=box.cget("bg")).pack(side="left", padx=(9, 7),
+                                                                pady=8)
+        txt = tk.Frame(box, bg=box.cget("bg"))
+        txt.pack(side="left", padx=(0, 12), pady=8)
+        tk.Label(txt, text=info["name"], bg=box.cget("bg"), fg=t.p["text"],
+                 font=t.f(9.5, "bold"), anchor="w").pack(anchor="w")
+        tk.Label(txt, text=info["tag"], bg=box.cget("bg"), fg=t.p["muted"],
+                 font=t.f(8), anchor="w").pack(anchor="w")
+        for widget in (box, txt, *txt.winfo_children()):
+            widget.bind("<Button-1>", lambda e, k=key: self.app.set_role(k))
+
+    def _next_line(self) -> None:
+        self.store.companion["last_line"] = self.app.say()
+        self.app.save()
+        self.app.refresh()
+
+    # ------------------------------------------------------------------
+    def _ai_line(self) -> None:
+        """让模型按当前人设、结合今天的真实数据写一句。没有配 Key 就引导去设置。"""
+        from tkinter import messagebox
+
+        cfg = dict(self.store.ai)
+        if not ai.ready(cfg):
+            if messagebox.askyesno("还没有配 AI 接口",
+                                   "AI 写一句需要接口地址、模型名和 API Key。\n"
+                                   "现在去「设置 · AI 接口」填一下？", parent=self):
+                self.app.goto("settings")
+            return
+
+        role = self.store.companion.get("role", "shuijing")
+        w = self.store.water
+        key = water.today_key()
+        self.btn_ai.set_text("生成中…")
+        self.btn_ai.set_enabled(False)
+        box: Dict[str, Any] = {}
+        args = (cfg, role, water.cups(w, key), max(1, int(w.get("goal", 8))),
+                water.sugar(w, key), float(w.get("sugar_limit", 25)),
+                content.scene_label(content.scene_for(self.store.tasks)))
+
+        def work() -> None:
+            try:
+                box["line"] = ai.encourage(*args)
+            except parser.ParseError as exc:
+                box["error"] = str(exc)
+            except Exception as exc:
+                box["error"] = "{}: {}".format(type(exc).__name__, exc)
+
+        def poll() -> None:
+            if not box:
+                self.after(250, poll)
+                return
+            if box.get("error"):
+                self.btn_ai.set_text("AI 写一句")
+                self.btn_ai.set_enabled(True)
+                messagebox.showerror("生成失败", box["error"], parent=self)
+                return
+            self.store.companion["last_line"] = box["line"]
+            self.app.save()
+            self.app.refresh()
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(250, poll)
+
+    # ------------------------------------------------------------------
+    def refresh(self) -> None:
+        self.rebuild()
